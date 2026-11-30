@@ -39,6 +39,12 @@ if settings not in ("code", "paper"):
     raise ValueError(f"TFIDG_SETTINGS must be code or paper, got {settings!r}")
 guidance_scale = 4.5 if settings == "paper" else 3.5
 guidance_eta = 4e-2 if settings == "paper" else 8e-2
+# Target mask source: "other" (default, released code) = mask of a randomly chosen reference image;
+# "reference" = the reference image's own mask (paper supp. Tab. 5, one anomaly with more masks).
+# Either way it is rotated/scaled and placed at random. Set via TFIDG_TARGET_MASK.
+target_mask_source = os.environ.get("TFIDG_TARGET_MASK", "other")
+if target_mask_source not in ("other", "reference"):
+    raise ValueError(f"TFIDG_TARGET_MASK must be other or reference, got {target_mask_source!r}")
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -384,7 +390,7 @@ if __name__ == '__main__':
                 try:
                     ref_image_name = random.choice(selected_images)
                     tar_image_name = random.choice(tar_image_paths)
-                    tar_mask_name = random.choice(selected_images)
+                    tar_mask_name = ref_image_name if target_mask_source == "reference" else random.choice(selected_images)
                     ref_mask_path = ref_image_name.replace("/test/", "/ground_truth/").replace(".png", "_mask.png")#mvtec
                     tar_mask_path = tar_mask_name.replace("/test/", "/ground_truth/").replace(".png", "_mask.png")#mvtec
                     print(f"Processing: [{i}] ref_image_name-{ref_image_name}, tar_image_name-{tar_image_name}, tar_mask_name-{tar_mask_name}")
