@@ -16,6 +16,20 @@ from PIL import Image
 
 feature_maps_path = f"./visualization/feature_maps/qkvs"
 
+def _sdpa_fp32(q, k, v, scale=None):
+    """Softmax attention in fp32 (avoids fp16 overflow in SD2-style UNets).
+
+    torch 2.0's SDPA has no `scale` argument and always divides by sqrt(d), so a custom
+    scale is folded into q. 4D inputs for backends that need them.
+    """
+    with torch.autocast(enabled=False, device_type=q.device.type):
+        q = q.float()
+        if scale is not None:
+            q = q * (scale * sqrt(q.shape[-1]))
+        out = F.scaled_dot_product_attention(q[None], k[None].float(), v[None].float())[0]
+    return out.to(v.dtype)
+
+
 class AttentionBase:
     def __init__(self):
         self.cur_step = 0
@@ -37,7 +51,7 @@ class AttentionBase:
         return out
     def forward(self, q, k, v, sim, attn, is_cross, place_in_unet, num_heads, **kwargs):
         #print("attention base")
-        out = torch.einsum('b i j, b j d -> b i d', attn, v)
+        out = _sdpa_fp32(q, k, v, kwargs.get("scale"))
         out = rearrange(out, '(b h) n d -> b n (h d)', h=num_heads)
         return out
 
@@ -208,9 +222,7 @@ class ShareSelfAttentionControl(AttentionBase):
                     v_concat = torch.cat((v,v_source), dim=1)
 
                     #k_concat shape: torch.Size([10, 2048, 64]), v_concat shape: torch.Size([10, 2048, 64])
-                    sim_target = torch.einsum('b i d, b j d -> b i j', q, k_concat) * kwargs.get("scale", 1.0)
-                    attn_target = sim_target.softmax(-1)
-                    out = torch.einsum('b i j, b j d -> b i d', attn_target, v_concat)
+                    out = _sdpa_fp32(q, k_concat, v_concat, kwargs.get("scale", 1.0))
                     out = rearrange(out, '(b h) n d -> b n (h d)', h=num_heads)
                     return out
                 else:
@@ -251,17 +263,11 @@ def regiter_attention_editor_ldm(model, editor: ShareSelfAttentionControl):
             v = self.to_v(context)
             q, k, v = map(lambda t: rearrange(t, 'b n (h d) -> (b h) n d', h=h), (q, k, v))
 
-            sim = torch.einsum('b i d, b j d -> b i j', q, k) * self.scale
-
+            # sim/attn are not materialised: the editor computes attention with
+            # F.scaled_dot_product_attention (masks are never passed in this pipeline).
             if mask is not None:
-                print("Have mask")
-                mask = rearrange(mask, 'b ... -> b (...)')
-                max_neg_value = -torch.finfo(sim.dtype).max
-                mask = repeat(mask, 'b j -> (b h) () j', h=h)
-                mask = mask[:, None, :].repeat(h, 1, 1)
-                sim.masked_fill_(~mask, max_neg_value)
-
-            attn = sim.softmax(dim=-1)
+                raise NotImplementedError("attention masks are not supported by the SDPA editor")
+            sim = attn = None
             # the only difference
             out = editor(
                 q, k, v, sim, attn, is_cross, place_in_unet,

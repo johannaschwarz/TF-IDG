@@ -19,6 +19,8 @@ from atten.shareatten import *
 
 
 save_memory = False #save memory
+# Guidance estimator UNet: "anydoor" reuses AnyDoor's pretrained UNet (fix); "random" = original behaviour
+estimator_weights = "anydoor"
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -37,7 +39,7 @@ else:
     model.load_state_dict(load_state_dict(model_ckpt, location='cuda'))
     model = model.cuda()
 
-ddim_sampler = DDIMSampler(model)
+ddim_sampler = DDIMSampler(model, estimator_weights=estimator_weights)
 
 if use_interactive_seg:
     from iseg.coarse_mask_refine_util import BaselineModel

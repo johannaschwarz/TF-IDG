@@ -250,7 +250,14 @@ class MemoryEfficientCrossAttention(nn.Module):
         self.v = v
 
         # actually compute the attention, what we cannot get enough of
-        out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=None, op=self.attention_op)
+        if XFORMERS_IS_AVAILBLE:
+            out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=None, op=self.attention_op)
+        else:
+            # PyTorch's fused attention: same result, no full (n x n) matrix in memory.
+            # fp32 like the vanilla path (_ATTN_PRECISION): SD2-style UNets overflow in fp16
+            # attention; xformers accumulates in fp32 internally.
+            with torch.autocast(enabled=False, device_type=q.device.type):
+                out = F.scaled_dot_product_attention(q[None].float(), k[None].float(), v[None].float())[0].to(v.dtype)
 
         if exists(mask):
             raise NotImplementedError
@@ -271,7 +278,10 @@ class BasicTransformerBlock(nn.Module):
     def __init__(self, dim, n_heads, d_head, dropout=0., context_dim=None, gated_ff=True, checkpoint=True,
                  disable_self_attn=False):
         super().__init__()
-        attn_mode = "softmax-xformers" if XFORMERS_IS_AVAILBLE else "softmax"
+        # Always use MemoryEfficientCrossAttention (xformers or PyTorch SDPA). TF-IDG's
+        # attention-sharing editor only hooks into this class, so the vanilla fallback
+        # would silently disable it.
+        attn_mode = "softmax-xformers"
         assert attn_mode in self.ATTENTION_MODES
         attn_cls = self.ATTENTION_MODES[attn_mode]
         self.disable_self_attn = disable_self_attn

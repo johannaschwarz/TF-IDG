@@ -17,7 +17,18 @@ class DDIMSampler(object):
         self.model = model
         self.ddpm_num_timesteps = model.num_timesteps
         self.schedule = schedule
-        self.estimator = MyControledUnetmodel(
+        self.estimator = self._build_estimator(model, device, kwargs.get("estimator_weights", "anydoor"))
+
+    @staticmethod
+    def _build_estimator(model, device, estimator_weights):
+        """UNet whose decoder features drive the energy-score guidance.
+
+        The original code builds this UNet and never loads weights into it, so it runs
+        with a fresh random init on every run. estimator_weights="anydoor" (default) ties
+        its parameters to AnyDoor's own UNet (same architecture and key set; no extra
+        memory). estimator_weights="random" reproduces the original behaviour.
+        """
+        unet_kwargs = dict(
             use_checkpoint=True,
             image_size=32, # unused
             in_channels=4,
@@ -31,7 +42,27 @@ class DDIMSampler(object):
             use_linear_in_transformer=True,
             transformer_depth=1,
             context_dim=1024,
-            legacy=False).to(device)
+            legacy=False)
+        if estimator_weights == "random":
+            return MyControledUnetmodel(**unet_kwargs).to(device)
+        if estimator_weights != "anydoor":
+            raise ValueError(f"estimator_weights must be 'anydoor' or 'random', got {estimator_weights!r}")
+        # Separate module objects (so the attention-sharing editor, which patches the
+        # sampling UNet's attention modules, is not triggered by guidance passes), but
+        # every parameter/buffer is the very same tensor as in AnyDoor's UNet.
+        unet = model.model.diffusion_model
+        with torch.device("meta"):
+            estimator = MyControledUnetmodel(**unet_kwargs)
+        est_modules = dict(estimator.named_modules())
+        for mod_name, src in unet.named_modules():
+            dst = est_modules[mod_name]
+            for p_name, p in src._parameters.items():
+                dst._parameters[p_name] = p
+            for b_name, b in src._buffers.items():
+                dst._buffers[b_name] = b
+        estimator.dtype = unet.dtype
+        assert not any(t.is_meta for t in estimator.state_dict().values())
+        return estimator.eval()
 
     def register_buffer(self, name, attr):
         if type(attr) == torch.Tensor:
@@ -565,7 +596,7 @@ class DDIMSampler(object):
                         control_scales=([0] * 13))['up_ft']
             
             for f_id in range(len(up_ft_tar_replace)):
-                up_ft_tar_replace[f_id] = F.interpolate(up_ft_tar_replace[f_id], (up_ft_tar_replace[-1].shape[-2]*up_scale, up_ft_tar_replace[-1].shape[-1]*up_scale))
+                up_ft_tar_replace[f_id] = F.interpolate(up_ft_tar_replace[f_id].float(), (up_ft_tar_replace[-1].shape[-2]*up_scale, up_ft_tar_replace[-1].shape[-1]*up_scale))
         
         latent = latent.detach().requires_grad_(True)
         
@@ -577,7 +608,7 @@ class DDIMSampler(object):
                     control_model=self.model.control_model,
                     control_scales=self.model.control_scales)['up_ft']
         for f_id in range(len(up_ft_cur)):
-            up_ft_cur[f_id] = F.interpolate(up_ft_cur[f_id], (up_ft_cur[-1].shape[-2]*up_scale, up_ft_cur[-1].shape[-1]*up_scale))
+            up_ft_cur[f_id] = F.interpolate(up_ft_cur[f_id].float(), (up_ft_cur[-1].shape[-2]*up_scale, up_ft_cur[-1].shape[-1]*up_scale))
         
 
         loss_edit = 0
@@ -592,7 +623,9 @@ class DDIMSampler(object):
             up_ft_cur_vec = F.normalize(up_ft_cur_vec, p=2, dim=1)
             up_ft_tar_vec = F.normalize(up_ft_tar_vec, p=2, dim=1)
 
-     
+            if not (torch.isfinite(up_ft_cur_vec).all() and torch.isfinite(up_ft_tar_vec).all()):
+                print(f"[warn] non-finite guidance features (f_id={f_id}): cur {(~torch.isfinite(up_ft_cur_vec)).sum().item()}, "
+                      f"ref {(~torch.isfinite(up_ft_tar_vec)).sum().item()}, points cur/ref {up_ft_cur_vec.shape[0]}/{up_ft_tar_vec.shape[0]}")
             loss = emd_loss(up_ft_cur_vec, up_ft_tar_vec)
             loss_edit += loss
         
