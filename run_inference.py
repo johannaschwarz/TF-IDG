@@ -28,7 +28,7 @@ offload_frozen = True
 # constant background): instead of a real good image, the defect is generated on a uniform canvas
 # of the same size. None = original behaviour (real good image). "ref_min" = the darkest value of
 # the reference image, as HybridSampleGeneration fills outside the anomaly mask; an int 0-255 = that
-# grey value. Set via TFIDG_CONSTANT_BG. The target mask is still a real mask of the same defect,
+# grey value; "ref_ring" = mean colour around the reference defect. Set via TFIDG_CONSTANT_BG. The target mask is still a real mask of the same defect,
 # rotated/scaled and placed at a random position, now anywhere on the canvas.
 import os
 constant_background = os.environ.get("TFIDG_CONSTANT_BG") or None
@@ -82,6 +82,23 @@ if save_memory:
     torch.cuda.empty_cache()
     torch.cuda.ipc_collect()
     torch.backends.cudnn.benchmark = True
+
+def constant_fill(ref_image, ref_mask, spec):
+    """RGB fill value for the constant background (TFIDG_CONSTANT_BG).
+
+    "ref_min": darkest value of the reference image (HybridSampleGeneration's cutout fill), grey.
+    "ref_ring": mean colour of the reference image in a ring around the defect (the surface the
+    defect sits on, e.g. hazelnut shell). An int 0-255: that grey value.
+    """
+    if spec == "ref_min":
+        return np.array([int(ref_image.min())] * 3, dtype=np.uint8)
+    if spec == "ref_ring":
+        m = (ref_mask > 0).astype(np.uint8)
+        k = np.ones((3, 3), np.uint8)
+        ring = cv2.dilate(m, k, iterations=40).astype(bool) & ~cv2.dilate(m, k, iterations=10).astype(bool)
+        return ref_image[ring].mean(0).round().astype(np.uint8)
+    return np.array([int(spec)] * 3, dtype=np.uint8)
+
 
 def aug_data_mask(image, mask):
     transform = A.Compose([
@@ -416,8 +433,8 @@ if __name__ == '__main__':
                     if constant_background is None:
                         object_mask = extract_foreground_mask(gt_image)
                     else:
-                        fill = int(ref_image.min()) if constant_background == "ref_min" else int(constant_background)
-                        gt_image = np.full_like(gt_image, fill)
+                        fill = constant_fill(ref_image, ref_mask, constant_background)
+                        gt_image = np.empty_like(gt_image); gt_image[:] = fill
                         object_mask = np.ones(gt_image.shape[:2], dtype=np.uint8)  # place anywhere on the canvas
                         print(f"constant background: value {fill}")
                     tar_mask = seg_mask_random_placement_region(tar_mask,object_mask)
