@@ -20,6 +20,8 @@ class DDIMSampler(object):
         self.estimator = self._build_estimator(model, device, kwargs.get("estimator_weights", "anydoor"))
         # Energy-guidance strength eta: released code 8e-2, paper 4e-2 (set from run_inference.py)
         self.guidance_eta = 8e-2
+        # Tn: number of first sampling steps that get energy guidance (paper and code: 30)
+        self.guidance_steps = 30
 
     @staticmethod
     def _build_estimator(model, device, estimator_weights):
@@ -513,7 +515,7 @@ class DDIMSampler(object):
                     assert self.model.parameterization == "eps", 'not implemented'
                     e_t = score_corrector.modify_score(self.model, e_t, img, ts, cond, **corrector_kwargs)
 
-            if energy_scale!=0 and i<30 and (i%2==0 or i<10):
+            if energy_scale!=0 and i<self.guidance_steps and (i%2==0 or i<10):
 
                 noise_pred_org = e_t.detach()
                 img.requires_grad_(True)
