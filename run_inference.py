@@ -42,9 +42,12 @@ guidance_eta = 4e-2 if settings == "paper" else 8e-2
 # Target mask source: "other" (default, released code) = mask of a randomly chosen reference image;
 # "reference" = the reference image's own mask (paper supp. Tab. 5, one anomaly with more masks).
 # Either way it is rotated/scaled and placed at random. Set via TFIDG_TARGET_MASK.
+# "similar" = a random mask from the reference pool whose area and elongation are both within a
+# factor TFIDG_SIMILAR_TOL (default 2) of the reference mask; the reference's own mask always qualifies.
 target_mask_source = os.environ.get("TFIDG_TARGET_MASK", "other")
-if target_mask_source not in ("other", "reference"):
-    raise ValueError(f"TFIDG_TARGET_MASK must be other or reference, got {target_mask_source!r}")
+if target_mask_source not in ("other", "reference", "similar"):
+    raise ValueError(f"TFIDG_TARGET_MASK must be other, reference or similar, got {target_mask_source!r}")
+similar_tol = float(os.environ.get("TFIDG_SIMILAR_TOL", "2.0"))
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -98,6 +101,29 @@ def constant_fill(ref_image, ref_mask, spec):
         ring = cv2.dilate(m, k, iterations=40).astype(bool) & ~cv2.dilate(m, k, iterations=10).astype(bool)
         return ref_image[ring].mean(0).round().astype(np.uint8)
     return np.array([int(spec)] * 3, dtype=np.uint8)
+
+
+def mask_shape_stats(mask):
+    """Area (pixels) and elongation (ratio of principal axes) of a binary mask."""
+    ys, xs = np.nonzero(mask)
+    if len(ys) < 3:
+        return float(len(ys)), 1.0
+    ev = np.sort(np.linalg.eigvalsh(np.cov(np.stack([ys, xs]).astype(np.float64))))
+    return float(len(ys)), float(np.sqrt(ev[1] / max(ev[0], 1e-6)))
+
+
+def similar_mask_candidates(ref_image_name, pool, tol=2.0):
+    """Images in pool whose ground-truth mask has area and elongation within a factor tol of the reference's."""
+    def stats(name):
+        path = name.replace("/test/", "/ground_truth/").replace(".png", "_mask.png")
+        return mask_shape_stats(np.array(Image.open(path).convert("L")) > 128)
+    a0, e0 = stats(ref_image_name)
+    out = []
+    for name in pool:
+        a, e = stats(name)
+        if abs(np.log(a / a0)) <= np.log(tol) and abs(np.log(e / e0)) <= np.log(tol):
+            out.append(name)
+    return out or [ref_image_name]
 
 
 def aug_data_mask(image, mask):
@@ -407,7 +433,12 @@ if __name__ == '__main__':
                 try:
                     ref_image_name = random.choice(selected_images)
                     tar_image_name = random.choice(tar_image_paths)
-                    tar_mask_name = ref_image_name if target_mask_source == "reference" else random.choice(selected_images)
+                    if target_mask_source == "reference":
+                        tar_mask_name = ref_image_name
+                    elif target_mask_source == "similar":
+                        tar_mask_name = random.choice(similar_mask_candidates(ref_image_name, selected_images, similar_tol))
+                    else:
+                        tar_mask_name = random.choice(selected_images)
                     ref_mask_path = ref_image_name.replace("/test/", "/ground_truth/").replace(".png", "_mask.png")#mvtec
                     tar_mask_path = tar_mask_name.replace("/test/", "/ground_truth/").replace(".png", "_mask.png")#mvtec
                     print(f"Processing: [{i}] ref_image_name-{ref_image_name}, tar_image_name-{tar_image_name}, tar_mask_name-{tar_mask_name}")
