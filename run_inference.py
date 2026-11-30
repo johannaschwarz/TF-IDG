@@ -21,6 +21,9 @@ from atten.shareatten import *
 save_memory = False #save memory
 # Guidance estimator UNet: "anydoor" reuses AnyDoor's pretrained UNet (fix); "random" = original behaviour
 estimator_weights = "anydoor"
+# Keep fp32 weights but move the frozen DINOv2 encoder and VAE to the CPU while sampling
+# (they are only needed before and after it), so the model fits a 12 GB GPU. No numerical change.
+offload_frozen = True
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -278,6 +281,10 @@ def inference_single_image(ref_image,
         torch.cuda.ipc_collect()
         print("diffusion to gpu")
         model.low_vram_shift(is_diffusing=True)
+    if offload_frozen:
+        model.cond_stage_model.cpu()
+        model.first_stage_model.cpu()
+        torch.cuda.empty_cache()
     with torch.autocast(device_type='cuda', dtype=torch.float16):
 
         ddim_samples, latents_list = ddim_sampler.ddim_inversion(x0_tar, conditioning=ddim_cond, num_steps=ddim_steps)
@@ -305,7 +312,12 @@ def inference_single_image(ref_image,
         print("diffusion to cpu")
         model.low_vram_shift(is_diffusing=False)
 
+    if offload_frozen:
+        torch.cuda.empty_cache()
+        model.first_stage_model.cuda()
     x_samples = model.decode_first_stage(samples)
+    if offload_frozen:
+        model.cond_stage_model.cuda()  # needed again for the next sample
     x_samples = (einops.rearrange(x_samples, 'b c h w -> b h w c') * 127.5 + 127.5).cpu().numpy()#.clip(0, 255).astype(np.uint8)
 
     # result = x_samples[0][:,:,::-1]
@@ -340,7 +352,7 @@ if __name__ == '__main__':
     from omegaconf import OmegaConf
     import os 
 
-    dataset_path = "/your/dataset/path"
+    dataset_path = os.environ.get("TFIDG_DATASET", "/your/dataset/path")
     
     categories= os.listdir(dataset_path)
     for category in categories:
