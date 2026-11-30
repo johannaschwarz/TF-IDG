@@ -18,6 +18,8 @@ class DDIMSampler(object):
         self.ddpm_num_timesteps = model.num_timesteps
         self.schedule = schedule
         self.estimator = self._build_estimator(model, device, kwargs.get("estimator_weights", "anydoor"))
+        # Energy-guidance strength eta: released code 8e-2, paper 4e-2 (set from run_inference.py)
+        self.guidance_eta = 8e-2
 
     @staticmethod
     def _build_estimator(model, device, estimator_weights):
@@ -649,9 +651,9 @@ class DDIMSampler(object):
         mask = F.interpolate(mask_base_cur.float(), (cond_grad_edit[-1].shape[-2], cond_grad_edit[-1].shape[-1]))
         mask = (mask>0).to(dtype=latent.dtype)
         if distance_mask is not None:
-            guidance = cond_grad_edit.detach()*distance_mask*8e-2
+            guidance = cond_grad_edit.detach()*distance_mask*self.guidance_eta
         else:
-            guidance = cond_grad_edit.detach()*mask*8e-2
+            guidance = cond_grad_edit.detach()*mask*self.guidance_eta
         self.estimator.zero_grad()
         return guidance, loss_edit
     

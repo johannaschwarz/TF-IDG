@@ -32,6 +32,13 @@ offload_frozen = True
 # rotated/scaled and placed at a random position, now anywhere on the canvas.
 import os
 constant_background = os.environ.get("TFIDG_CONSTANT_BG") or None
+# Guidance settings: "code" (default) = released code, DINOv2 guidance scale 3.5 and eta 8e-2;
+# "paper" = ICCV paper Sec. 5.1 / supplement Tab. 2, scale 4.5 and eta 4e-2. Set via TFIDG_SETTINGS.
+settings = os.environ.get("TFIDG_SETTINGS", "code")
+if settings not in ("code", "paper"):
+    raise ValueError(f"TFIDG_SETTINGS must be code or paper, got {settings!r}")
+guidance_scale = 4.5 if settings == "paper" else 3.5
+guidance_eta = 4e-2 if settings == "paper" else 8e-2
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -51,6 +58,8 @@ else:
     model = model.cuda()
 
 ddim_sampler = DDIMSampler(model, estimator_weights=estimator_weights)
+ddim_sampler.guidance_eta = guidance_eta
+print(f"settings: {settings} (guidance scale {guidance_scale}, eta {guidance_eta})")
 
 if use_interactive_seg:
     from iseg.coarse_mask_refine_util import BaselineModel
@@ -217,7 +226,7 @@ def inference_single_image(ref_image,
     num_samples = 1 
     strength = 1  
     ddim_steps = 50 
-    scale = 3.5   
+    scale = guidance_scale
     seed = -1  
     eta = 0.0 
     start_step = 25
@@ -367,7 +376,7 @@ if __name__ == '__main__':
         defect_classes = [cls for cls in os.listdir(f"{dataset_path}/{category}/test") if cls != "good"]
         for defect_class in defect_classes:
             print(f"category:{category}, defect class:{defect_class}")
-            save_path = f"./Result/MVTec_few/{category}" if constant_background is None else f"./Result/MVTec_few_constbg/{category}"
+            save_path = f"./Result/MVTec_few{'_paper' if settings == 'paper' else ''}{'' if constant_background is None else '_constbg'}/{category}"
             tar_image_paths = glob.glob(os.path.join(dataset_path, category, "train", "good", "*.png")) #MVTec
             ref_image_paths = glob.glob(os.path.join(dataset_path, category, "test", defect_class, "*.png")) #MVTec
             selected_images = select_limited_images(ref_image_paths)
