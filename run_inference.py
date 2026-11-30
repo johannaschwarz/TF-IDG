@@ -24,6 +24,14 @@ estimator_weights = "anydoor"
 # Keep fp32 weights but move the frozen DINOv2 encoder and VAE to the CPU while sampling
 # (they are only needed before and after it), so the model fits a 12 GB GPU. No numerical change.
 offload_frozen = True
+# Constant background (preparation for HybridSampleGeneration, whose anomaly cutouts sit on a
+# constant background): instead of a real good image, the defect is generated on a uniform canvas
+# of the same size. None = original behaviour (real good image). "ref_min" = the darkest value of
+# the reference image, as HybridSampleGeneration fills outside the anomaly mask; an int 0-255 = that
+# grey value. Set via TFIDG_CONSTANT_BG. The target mask is still a real mask of the same defect,
+# rotated/scaled and placed at a random position, now anywhere on the canvas.
+import os
+constant_background = os.environ.get("TFIDG_CONSTANT_BG") or None
 
 config = OmegaConf.load('./configs/inference.yaml')
 model_ckpt =  config.pretrained_model
@@ -359,7 +367,7 @@ if __name__ == '__main__':
         defect_classes = [cls for cls in os.listdir(f"{dataset_path}/{category}/test") if cls != "good"]
         for defect_class in defect_classes:
             print(f"category:{category}, defect class:{defect_class}")
-            save_path = f"./Result/MVTec_few/{category}"
+            save_path = f"./Result/MVTec_few/{category}" if constant_background is None else f"./Result/MVTec_few_constbg/{category}"
             tar_image_paths = glob.glob(os.path.join(dataset_path, category, "train", "good", "*.png")) #MVTec
             ref_image_paths = glob.glob(os.path.join(dataset_path, category, "test", defect_class, "*.png")) #MVTec
             selected_images = select_limited_images(ref_image_paths)
@@ -390,7 +398,13 @@ if __name__ == '__main__':
 
                     # ===== Diversity ========
                     
-                    object_mask = extract_foreground_mask(gt_image)
+                    if constant_background is None:
+                        object_mask = extract_foreground_mask(gt_image)
+                    else:
+                        fill = int(ref_image.min()) if constant_background == "ref_min" else int(constant_background)
+                        gt_image = np.full_like(gt_image, fill)
+                        object_mask = np.ones(gt_image.shape[:2], dtype=np.uint8)  # place anywhere on the canvas
+                        print(f"constant background: value {fill}")
                     tar_mask = seg_mask_random_placement_region(tar_mask,object_mask)
                     #tar_mask = edge_mask_augmentation(tar_mask,object_mask) 
                     #tar_mask = mask_augmentation(tar_mask)
