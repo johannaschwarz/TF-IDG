@@ -16,6 +16,18 @@ from PIL import Image
 
 feature_maps_path = f"./visualization/feature_maps/qkvs"
 
+# TFIDG_FP32_ATTENTION=0: the released einsum softmax attention under fp16 autocast (original).
+# Default 1: the same attention computed in fp32 (avoids fp16 overflow).
+FP32_ATTENTION = os.environ.get("TFIDG_FP32_ATTENTION", "1") != "0"
+
+
+def _attention(q, k, v, scale):
+    if FP32_ATTENTION:
+        return _sdpa_fp32(q, k, v, scale)
+    sim = torch.einsum('b i d, b j d -> b i j', q, k) * scale
+    attn = sim.softmax(-1)
+    return torch.einsum('b i j, b j d -> b i d', attn, v)
+
 def _sdpa_fp32(q, k, v, scale=None):
     """Softmax attention in fp32 (avoids fp16 overflow in SD2-style UNets).
 
@@ -51,7 +63,7 @@ class AttentionBase:
         return out
     def forward(self, q, k, v, sim, attn, is_cross, place_in_unet, num_heads, **kwargs):
         #print("attention base")
-        out = _sdpa_fp32(q, k, v, kwargs.get("scale"))
+        out = _attention(q, k, v, kwargs.get("scale"))
         out = rearrange(out, '(b h) n d -> b n (h d)', h=num_heads)
         return out
 
@@ -222,7 +234,7 @@ class ShareSelfAttentionControl(AttentionBase):
                     v_concat = torch.cat((v,v_source), dim=1)
 
                     #k_concat shape: torch.Size([10, 2048, 64]), v_concat shape: torch.Size([10, 2048, 64])
-                    out = _sdpa_fp32(q, k_concat, v_concat, kwargs.get("scale", 1.0))
+                    out = _attention(q, k_concat, v_concat, kwargs.get("scale", 1.0))
                     out = rearrange(out, '(b h) n d -> b n (h d)', h=num_heads)
                     return out
                 else:

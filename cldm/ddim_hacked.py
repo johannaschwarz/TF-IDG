@@ -10,6 +10,30 @@ from geomloss import SamplesLoss
 from ldm.modules.diffusionmodules.util import make_ddim_sampling_parameters, make_ddim_timesteps, noise_like, extract_into_tensor
 from atten.feature_extraction import MyControledUnetmodel
 
+import os
+# TFIDG_FP32_GUIDANCE=0: guidance features stay fp16 as released; default 1 casts them to fp32.
+FP32_GUIDANCE = os.environ.get("TFIDG_FP32_GUIDANCE", "1") != "0"
+
+
+def _park(module):
+    """Move a frozen module to the CPU without copying: its weights are never changed, so a CPU copy
+    is made once and the GPU tensors are just dropped."""
+    if not hasattr(module, "_pinned"):
+        module._pinned = {n: t.detach().to("cpu") for n, t in module.state_dict(keep_vars=True).items()}
+    for n, t in module.named_parameters():
+        t.data = module._pinned[n]
+    for n, t in module.named_buffers():
+        t.data = module._pinned[n]
+
+
+def _unpark(module):
+    for n, t in module.named_parameters():
+        t.data = module._pinned[n].to("cuda", non_blocking=True)
+    for n, t in module.named_buffers():
+        t.data = module._pinned[n].to("cuda", non_blocking=True)
+    torch.cuda.synchronize()
+
+
 class DDIMSampler(object):
     def __init__(self, model, schedule="linear", **kwargs):
         super().__init__()
@@ -17,7 +41,14 @@ class DDIMSampler(object):
         self.model = model
         self.ddpm_num_timesteps = model.num_timesteps
         self.schedule = schedule
-        self.estimator = self._build_estimator(model, device, kwargs.get("estimator_weights", "anydoor"))
+        # A separate (random) estimator does not fit next to AnyDoor's UNet on a 12 GB GPU: its weights are
+        # stored in fp16 (it only ever runs under fp16 autocast, which casts conv/linear weights to fp16
+        # anyway) and the two UNets swap places between GPU and CPU around each guidance pass.
+        self.swap_estimator = kwargs.get("estimator_weights", "anydoor") == "random" and kwargs.get("swap_estimator", False)
+        self.estimator = self._build_estimator(model, torch.device("cpu") if self.swap_estimator else device,
+                                               kwargs.get("estimator_weights", "anydoor"))
+        if self.swap_estimator:
+            _park(self.estimator.half())  # on the GPU only during guidance passes, in place of AnyDoor's UNet
         # Energy-guidance strength eta: released code 8e-2, paper 4e-2 (set from run_inference.py)
         self.guidance_eta = 8e-2
         # Tn: number of first sampling steps that get energy guidance (paper and code: 30)
@@ -591,6 +622,8 @@ class DDIMSampler(object):
         
         with torch.no_grad():
                 
+            if self.swap_estimator:
+                _park(self.model.model.diffusion_model); torch.cuda.empty_cache(); _unpark(self.estimator)
             up_ft_tar_replace = self.estimator(
                         x=latent_noise_ref,
                         timesteps=t,
@@ -600,7 +633,7 @@ class DDIMSampler(object):
                         control_scales=([0] * 13))['up_ft']
             
             for f_id in range(len(up_ft_tar_replace)):
-                up_ft_tar_replace[f_id] = F.interpolate(up_ft_tar_replace[f_id].float(), (up_ft_tar_replace[-1].shape[-2]*up_scale, up_ft_tar_replace[-1].shape[-1]*up_scale))
+                up_ft_tar_replace[f_id] = F.interpolate(up_ft_tar_replace[f_id].float() if FP32_GUIDANCE else up_ft_tar_replace[f_id], (up_ft_tar_replace[-1].shape[-2]*up_scale, up_ft_tar_replace[-1].shape[-1]*up_scale))
         
         latent = latent.detach().requires_grad_(True)
         
@@ -612,7 +645,7 @@ class DDIMSampler(object):
                     control_model=self.model.control_model,
                     control_scales=self.model.control_scales)['up_ft']
         for f_id in range(len(up_ft_cur)):
-            up_ft_cur[f_id] = F.interpolate(up_ft_cur[f_id].float(), (up_ft_cur[-1].shape[-2]*up_scale, up_ft_cur[-1].shape[-1]*up_scale))
+            up_ft_cur[f_id] = F.interpolate(up_ft_cur[f_id].float() if FP32_GUIDANCE else up_ft_cur[f_id], (up_ft_cur[-1].shape[-2]*up_scale, up_ft_cur[-1].shape[-1]*up_scale))
         
 
         loss_edit = 0
@@ -657,6 +690,8 @@ class DDIMSampler(object):
         else:
             guidance = cond_grad_edit.detach()*mask*self.guidance_eta
         self.estimator.zero_grad()
+        if self.swap_estimator:
+            _park(self.estimator); torch.cuda.empty_cache(); _unpark(self.model.model.diffusion_model)
         return guidance, loss_edit
     
     

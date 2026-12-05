@@ -20,7 +20,8 @@ from atten.shareatten import *
 
 save_memory = False #save memory
 # Guidance estimator UNet: "anydoor" reuses AnyDoor's pretrained UNet (fix); "random" = original behaviour
-estimator_weights = "anydoor"
+import os
+estimator_weights = os.environ.get("TFIDG_ESTIMATOR", "anydoor")
 # Keep fp32 weights but move the frozen DINOv2 encoder and VAE to the CPU while sampling
 # (they are only needed before and after it), so the model fits a 12 GB GPU. No numerical change.
 offload_frozen = True
@@ -66,7 +67,7 @@ else:
     model.load_state_dict(load_state_dict(model_ckpt, location='cuda'))
     model = model.cuda()
 
-ddim_sampler = DDIMSampler(model, estimator_weights=estimator_weights)
+ddim_sampler = DDIMSampler(model, estimator_weights=estimator_weights, swap_estimator=offload_frozen)
 ddim_sampler.guidance_eta = guidance_eta
 print(f"settings: {settings} (guidance scale {guidance_scale}, eta {guidance_eta})")
 
