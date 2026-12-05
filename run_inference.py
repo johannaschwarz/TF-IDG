@@ -19,9 +19,9 @@ from atten.shareatten import *
 
 
 save_memory = False #save memory
-# Guidance estimator UNet: "anydoor" reuses AnyDoor's pretrained UNet (fix); "random" = original behaviour
+# Guidance estimator UNet (TFIDG_ESTIMATOR): "random" = original released behaviour (default); "anydoor" = AnyDoor pretrained UNet, opt-in
 import os
-estimator_weights = os.environ.get("TFIDG_ESTIMATOR", "anydoor")
+estimator_weights = os.environ.get("TFIDG_ESTIMATOR", "random")
 # Keep fp32 weights but move the frozen DINOv2 encoder and VAE to the CPU while sampling
 # (they are only needed before and after it), so the model fits a 12 GB GPU. No numerical change.
 offload_frozen = True

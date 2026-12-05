@@ -16,9 +16,9 @@ from PIL import Image
 
 feature_maps_path = f"./visualization/feature_maps/qkvs"
 
-# TFIDG_FP32_ATTENTION=0: the released einsum softmax attention under fp16 autocast (original).
-# Default 1: the same attention computed in fp32 (avoids fp16 overflow).
-FP32_ATTENTION = os.environ.get("TFIDG_FP32_ATTENTION", "1") != "0"
+# Default: the released einsum softmax attention under fp16 autocast (original).
+# TFIDG_FP32_ATTENTION=1: the same attention computed in fp32 (avoids the fp16 overflow seen on Mac/MPS).
+FP32_ATTENTION = os.environ.get("TFIDG_FP32_ATTENTION", "0") == "1"
 
 
 def _attention(q, k, v, scale):

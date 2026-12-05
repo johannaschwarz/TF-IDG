@@ -11,8 +11,8 @@ from ldm.modules.diffusionmodules.util import make_ddim_sampling_parameters, mak
 from atten.feature_extraction import MyControledUnetmodel
 
 import os
-# TFIDG_FP32_GUIDANCE=0: guidance features stay fp16 as released; default 1 casts them to fp32.
-FP32_GUIDANCE = os.environ.get("TFIDG_FP32_GUIDANCE", "1") != "0"
+# Guidance features stay fp16 as released (default); TFIDG_FP32_GUIDANCE=1 casts them to fp32 (needed on Mac/MPS).
+FP32_GUIDANCE = os.environ.get("TFIDG_FP32_GUIDANCE", "0") == "1"
 
 
 def _park(module):
@@ -44,9 +44,9 @@ class DDIMSampler(object):
         # A separate (random) estimator does not fit next to AnyDoor's UNet on a 12 GB GPU: its weights are
         # stored in fp16 (it only ever runs under fp16 autocast, which casts conv/linear weights to fp16
         # anyway) and the two UNets swap places between GPU and CPU around each guidance pass.
-        self.swap_estimator = kwargs.get("estimator_weights", "anydoor") == "random" and kwargs.get("swap_estimator", False)
+        self.swap_estimator = kwargs.get("estimator_weights", "random") == "random" and kwargs.get("swap_estimator", False)
         self.estimator = self._build_estimator(model, torch.device("cpu") if self.swap_estimator else device,
-                                               kwargs.get("estimator_weights", "anydoor"))
+                                               kwargs.get("estimator_weights", "random"))
         if self.swap_estimator:
             _park(self.estimator.half())  # on the GPU only during guidance passes, in place of AnyDoor's UNet
         # Energy-guidance strength eta: released code 8e-2, paper 4e-2 (set from run_inference.py)
