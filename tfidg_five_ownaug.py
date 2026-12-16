@@ -10,7 +10,7 @@ ri.guidance_scale = 4.5
 ri.ddim_sampler.guidance_eta = 0.02
 D = os.path.expanduser("~/annosynth/data/mvtec_ad/hazelnut")
 OUT = os.path.expanduser("~/annosynth/results/tfidg/five_defects_ownaug")
-SET5 = os.path.expanduser("~/annosynth/LLM_input_hazelnut_set5")
+SET5 = os.path.expanduser("~/annosynth/inputs/api-llm/LLM_input_hazelnut_set5")
 RUN = {"crack_014":"run_01","crack_004":"run_02","crack_005":"run_03","hole_015":"run_04","print_011":"run_05"}; os.makedirs(OUT, exist_ok=True)
 REFS = [("crack", "014", "166"), ("crack", "004", "250"), ("crack", "005", "352"), ("hole", "015", "120"), ("print", "011", "200")]
 
