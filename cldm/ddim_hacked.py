@@ -17,6 +17,8 @@ class DDIMSampler(object):
         self.model = model
         self.ddpm_num_timesteps = model.num_timesteps
         self.schedule = schedule
+        self.guidance_eta = 8e-2  # energy guidance strength
+        self.guidance_steps = 30  # sampling steps with energy guidance (Tn)
         self.estimator = MyControledUnetmodel(
             use_checkpoint=True,
             image_size=32, # unused
@@ -480,7 +482,7 @@ class DDIMSampler(object):
                     assert self.model.parameterization == "eps", 'not implemented'
                     e_t = score_corrector.modify_score(self.model, e_t, img, ts, cond, **corrector_kwargs)
 
-            if energy_scale!=0 and i<30 and (i%2==0 or i<10):
+            if energy_scale!=0 and i<self.guidance_steps and (i%2==0 or i<10):
 
                 noise_pred_org = e_t.detach()
                 img.requires_grad_(True)
@@ -616,9 +618,9 @@ class DDIMSampler(object):
         mask = F.interpolate(mask_base_cur.float(), (cond_grad_edit[-1].shape[-2], cond_grad_edit[-1].shape[-1]))
         mask = (mask>0).to(dtype=latent.dtype)
         if distance_mask is not None:
-            guidance = cond_grad_edit.detach()*distance_mask*8e-2
+            guidance = cond_grad_edit.detach()*distance_mask*self.guidance_eta
         else:
-            guidance = cond_grad_edit.detach()*mask*8e-2
+            guidance = cond_grad_edit.detach()*mask*self.guidance_eta
         self.estimator.zero_grad()
         return guidance, loss_edit
     

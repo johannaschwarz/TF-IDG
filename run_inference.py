@@ -38,6 +38,7 @@ else:
     model = model.cuda()
 
 ddim_sampler = DDIMSampler(model)
+guidance_scale = 3.5  # classifier-free guidance scale
 
 if use_interactive_seg:
     from iseg.coarse_mask_refine_util import BaselineModel
@@ -204,7 +205,7 @@ def inference_single_image(ref_image,
     num_samples = 1 
     strength = 1  
     ddim_steps = 50 
-    scale = 3.5   
+    scale = guidance_scale
     seed = -1  
     eta = 0.0 
     start_step = 25
